@@ -21,13 +21,13 @@ says "Windows protected your PC", click **More info**, then **Run anyway**.
 ## Bosses
 
 The row under the header picks which boss you're timing: **Mushmom**, **Zombie Mushmom**,
-**Stumpy**, **Shade** or **Rotting Mushmom**. Click it for a dropdown (it shows how many timers each
+**Stumpy**, **Shade**, **Rotting Mushmom** or **King Clang**. Click it for a dropdown (it shows how many timers each
 boss has and how many are up), or scroll the mouse wheel over it to flip through them.
 
 - Each boss has its own list, so Ch. 25 can have a Mushmom timer and a Shade timer at once.
 - The kill button on every row is that boss's icon, so you can tell at a glance which list
   you're in: an orange, grey or blue mushroom (Mushmom, Zombie Mushmom, Rotting Mushmom),
-  a ghost (Shade) or a leafless tree (Stumpy).
+  a ghost (Shade), a leafless tree (Stumpy) or a hermit crab (King Clang).
 - Alerts work for every boss, not just the one on screen. **+n UP** on the right of the boss row
   counts timers that are up on the other bosses.
 - **Respawn time** (right-click) is set per boss.

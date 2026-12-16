@@ -377,9 +377,9 @@ class App:
         c.delete("all")
         c.create_rectangle(1, 1, W - 2, H - 2, outline=th["dim"])
         c.create_rectangle(3, 3, W - 4, H - 4, outline=th["glow"])
-        c.create_line(self.L - 2, self.hh + 1, self.R + 2, self.hh + 1, fill=th["glow"])
+        c.create_line(self.L - 2, self.hh + 1, self.R + 2, self.hh + 1, fill=th["glow"], tags=("rule",))
         yb = self.hh + self.brow + 1
-        c.create_line(self.L - 2, yb, self.R + 2, yb, fill=th["dim"])
+        c.create_line(self.L - 2, yb, self.R + 2, yb, fill=th["dim"], tags=("rule",))
         for yy in range(0, H, 3):
             c.create_line(0, yy, W, yy, fill=th["scan"], stipple="" if winapi.IS_WIN else "gray50",
                           tags=("scan",))
@@ -559,19 +559,21 @@ class App:
             xc = th["late"] if held else (th["fg"] if self.hover == ("del", uid) else th["dim"])
             self._icon(CROSS, self.x_del, iy, xc)
 
-            # bottom rule doubles as a respawn progress bar / delete progress bar
+            # bottom rule doubles as a respawn progress bar / delete progress bar.
+            # Tagged "bar" so it's drawn above the scanlines: a 1-pixel line that lands on a
+            # scanline row would otherwise vanish.
             yb = y0 + self.rh - 2
-            c.create_line(L, yb, R, yb, fill=th["glow"], tags=("dyn",))
+            c.create_line(L, yb, R, yb, fill=th["glow"], tags=("dyn", "bar"))
             frac = t.fraction(now_w)
             if held:
                 p = min(1.0, (now_m - self.hold[1]) / HOLD_SEC)
                 c.create_rectangle(L, yb - 1, L + int((R - L) * p), yb + 1, fill=th["late"], width=0,
-                                   tags=("dyn",))
+                                   tags=("dyn", "bar"))
             elif frac is not None and frac > 0:
-                c.create_line(L, yb, L + int((R - L) * frac), yb, fill=th["dim"], tags=("dyn",))
+                c.create_line(L, yb, L + int((R - L) * frac), yb, fill=th["dim"], tags=("dyn", "bar"))
             elif rem is not None and rem <= 0:
                 c.create_line(L, yb, R, yb, fill=th["late"] if (not alerting or flash_on) else th["glow"],
-                              tags=("dyn",))
+                              tags=("dyn", "bar"))
             if alerting and flash_on:
                 c.create_rectangle(L - 5, y0, R + 5, y0 + self.rh - 2, outline=th["late"], tags=("dyn",))
 
@@ -582,10 +584,12 @@ class App:
             span = bot - top
             a = top + span * self.offset // n
             b = top + span * (self.offset + self.nvis) // n
-            c.create_rectangle(self.W - 7, a, self.W - 6, b, fill=th["dim"], width=0, tags=("dyn",))
+            c.create_rectangle(self.W - 7, a, self.W - 6, b, fill=th["dim"], width=0, tags=("dyn", "bar"))
         if self.editing is None:
             self.entry.place_forget()
         c.tag_raise("scan")
+        c.tag_raise("rule")      # thin lines stay above the scanlines so they never disappear
+        c.tag_raise("bar")
         c.tag_raise("icon")      # buttons stay solid so they're easy to read and hit
 
     def _hit(self, x0, y0, x1, y1, kind, uid=None) -> None:

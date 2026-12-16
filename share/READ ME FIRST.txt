@@ -13,7 +13,8 @@ No install needed.
    signed by a big company.)
 
 Bosses: the row under the title picks the boss (Mushmom, Zombie
-Mushmom, Stumpy, Shade, Rotting Mushmom). Click it for a list, or
+Mushmom, Stumpy, Shade, Rotting Mushmom,
+King Clang). Click it for a list, or
 scroll over it. Each boss has its own timers, and the kill button on
 each row is that boss's icon so you always know which list you're in.
 
