@@ -101,9 +101,11 @@ The free plan allows 100 people connected at once and far more data than timers 
 
 ## Updates
 
-The downloaded app checks GitHub for a newer release when it starts (and every few hours). When
-there is one, the header shows **UPDATE v1.x >**. Click it, then **INSTALL**: it downloads the
-new zip, checks it, closes, swaps in the new files and reopens. If anything goes wrong it puts the
+When the downloaded app starts, it checks GitHub first. If there's a newer release it installs
+it right away (download, check, close, swap in the new files, reopen) before it rejoins your group;
+your timers are saved and come back. While it's running it only looks once an hour and never
+installs by itself: the header shows **UPDATE v1.x >**, and the update goes in next time you start
+it (or click it, then **INSTALL**). If anything goes wrong it puts the
 old version back. Right-click has **Check for updates** and an option to turn automatic checks off.
 
 Timers and settings are stored in `%APPDATA%\PhosphorCount`, not in the app folder, so updates
