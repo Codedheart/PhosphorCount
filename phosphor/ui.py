@@ -1485,13 +1485,13 @@ class App:
         return sub, tv
 
     def _swatch(self, col: dict) -> tk.PhotoImage:
-        """Small chip: palette background with its text, warning and overdue colours as bars."""
+        """Small chip: palette background with its text colours as bars (the same in every Phosphor app)."""
         h = max(12, self.f_mid.metrics("linespace") - 6)
         w = h * 3
         im = tk.PhotoImage(master=self.root, width=w, height=h)
         im.put(col["dim"], to=(0, 0, w, h))
         im.put(col["bg"], to=(1, 1, w - 1, h - 1))
-        bars = (col["fg"], col["warn"], col["late"])
+        bars = (col["fg"], col["mid"], col["warn"])
         bw = (w - 4 * 3) // 3
         for i, c in enumerate(bars):
             x0 = 3 + i * (bw + 3)
