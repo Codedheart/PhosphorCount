@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================================
-rem  Builds a share-ready copy of Phosphor Count that needs NO Python:
+rem  Builds a share-ready copy of Phosphor Count:
 rem     PhosphorCount-windows.zip   ->  friends unzip it and run PhosphorCount.exe
 rem  Only the person building needs Python (3.10+). Run this on Windows.
 rem ============================================================================
@@ -57,7 +57,7 @@ powershell -NoProfile -Command "Compress-Archive -Path 'dist\PhosphorCount' -Des
 
 echo.
 echo  Done!  Send your friends:  %CD%\PhosphorCount-windows.zip
-echo  (They unzip it and double-click PhosphorCount\PhosphorCount.exe - no Python needed.)
+echo  (They unzip it and double-click PhosphorCount\PhosphorCount.exe.)
 echo.
 explorer /select,"%CD%\PhosphorCount-windows.zip"
 pause
