@@ -125,43 +125,33 @@ Lines that are cut off or incomplete are listed for your friend instead of guess
   someone else wants them too.
 - While the code is open, the header shows it. Click it to copy the code again or stop.
 - Friends get your list as it is when they type the code, including kills you've added since.
-- Closing the app closes the code. Codes use the same server as group sessions.
+- Closing the app closes the code.
 
 ## Group sessions
 
-Hunt with friends on one shared set of timers.
+Hunt with friends on one shared set of timers. There's nothing to set up and no account to make.
 
-- Right-click > **Host a group session...**. If you already have timers, choose **BRING MY n**
-  to copy them into the group, or **START CLEAN** for an empty list. You get a 6-letter code like `ZEC 43W`.
-- Friends right-click > **Join a group session...** and type the code.
-- Everyone sees the same list. Adding, editing, killing and deleting all sync within about a second.
-- **First kill press wins.** The server only accepts a kill if that timer wasn't reset in the
-  last 10 seconds, so if several people press it at once, one counts and the rest see
-  **CH. n JUST RESET**.
-- Kill times come from the server's clock, so everyone's countdown matches even if a PC clock is off.
-- Your own timers are put aside while you're in a group (bringing them copies them) and come
-  back unchanged when you leave.
-- **Leave group session** just stops following it. **End session for everyone** deletes it.
-  A session nobody touched for 12 hours can't be joined any more.
-- If you close the app while in a session, it rejoins that session next time (if it's still going).
-- Anyone with the code can change the timers, so only share it with your group.
+**To host:** right-click > **Host a group session...** and send your friends the 6-letter code, like
+`ZEC 43W`. If you already have timers, choose **BRING MY n** to copy them into the group, or
+**START CLEAN** for an empty list.
 
-### Setting up the group server (once, free)
+**To join:** right-click > **Join a group session...** and type the code.
 
-Group sessions use a free Firebase Realtime Database. Only the person who builds the app does this.
+That's it. Everyone sees the same list, and adding, editing, killing and deleting show up for the whole
+group within about a second.
 
-1. Go to [console.firebase.google.com](https://console.firebase.google.com), sign in with a Google
-   account and **Create a project** (any name, e.g. `phosphor-count`). Analytics isn't needed.
-2. In the project, open **Build > Realtime Database > Create Database**. Pick a location near your
-   group and choose **Start in locked mode**.
-3. Open the **Rules** tab, replace everything with the contents of
-   [`firebase-rules.json`](firebase-rules.json), and click **Publish**.
-4. Copy the database URL from the **Data** tab, e.g.
-   `https://phosphor-count-default-rtdb.firebaseio.com`, and put it in `DEFAULT_SERVER` in
-   `phosphor/sync.py`. Builds made after that have group sessions built in.
-   To try it before rebuilding, set `"group_server"` to that URL in your `config.json`.
+**Good to know**
 
-The free plan allows 100 people connected at once and far more data than timers will ever use.
+- **First kill press wins.** If several people press the boss icon at once, only the first one counts.
+  The rest see **CH. n JUST RESET**.
+- **Everyone's countdown matches**, even if someone's PC clock is off.
+- **Your own timers are safe.** They're put aside while you're in a group and come back unchanged when
+  you leave.
+- **Leaving:** **Leave group session** only takes you out. **End session for everyone** closes it for the
+  whole group.
+- **Closed the app by accident?** It rejoins your session the next time you open it, if it's still going.
+  A session nobody has used for 12 hours is over.
+- **Anyone with the code can change the timers**, so only share it with your group.
 
 ## Updates
 
@@ -186,6 +176,8 @@ Releasing: push a tag like `v1.3`. The version shown in the app comes from that 
 Needs Python 3.10+ from [python.org](https://www.python.org/downloads/) (standard library only, no
 packages). Double-click **`run.bat`**. The first run fetches the VT323 font; without it the app
 falls back to Lucida Console.
+
+Making your own version of the app? See [running your own group server](docs/group-server.md).
 
 ## Build the no-Python zip
 
