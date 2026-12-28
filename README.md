@@ -4,19 +4,23 @@ A small always-on-top **boss respawn timer** with the same CRT-terminal look and
 as [Phosphor XP](https://github.com/Codedheart/PhosphorXP). One countdown per channel. It's just a
 timer: it never reads the screen or touches the game.
 
-```
-PHOSPHOR-COUNT █         BY CH  +
-Ch. 3          -01:41    ☠  ⧉  ✕     <- overdue: counts up in red
-Ch. 12          49:59    ☠  ⧉  ✕
-Ch. 27          03:19    ☠  ⧉  ✕     <- almost up: warning colour
-Ch. 40          --:--    ☠  ⧉  ✕     <- not started yet
-```
+<p align="center">
+  <a href="docs/demo.mp4"><img src="docs/demo.gif" width="800" alt="Demo of Phosphor Count: starting a timer, a boss coming back up, switching bosses and sharing timers with a group"></a>
+  <br>
+  <a href="docs/demo.mp4">Watch it in full quality</a>
+</p>
 
 ## Download (no Python needed)
 
 **[⬇ Download the latest version](../../releases/latest)**, then grab **`PhosphorCount-windows.zip`**
 under *Assets*. Right-click it, **Extract All…**, then double-click **`PhosphorCount.exe`**. If Windows
 says "Windows protected your PC", click **More info**, then **Run anyway**.
+
+## At a glance
+
+<p align="center">
+  <a href="docs/infographic.png"><img src="docs/infographic.png" width="640" alt="How to read a Phosphor Count timer, what each button does, and how to host a group session. The same information is written out below."></a>
+</p>
 
 ## Bosses
 

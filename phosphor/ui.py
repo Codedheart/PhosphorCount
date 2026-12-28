@@ -283,13 +283,13 @@ class App:
         if k not in self._badge_imgs:
             p = max(2, self.px)
             rows = bosses.ICONS[boss]
-            cap = bosses.CAPS.get(boss, color)
+            shades = self._shades(color, bosses.ACCENTS.get(boss))
             im = tk.PhotoImage(master=self.root, width=len(rows[0]) * p + 4, height=len(rows) * p + 2)
             im.put(self.th["bg"], to=(0, 0, len(rows[0]) * p + 4, len(rows) * p + 2))
             for y, row, in enumerate(rows):
                 for x, ch in enumerate(row):
-                    if ch in "#c":
-                        im.put(cap if ch == "c" else color,
+                    if ch in shades:
+                        im.put(shades[ch],
                                to=(2 + x * p, 1 + y * p, 2 + (x + 1) * p, 1 + (y + 1) * p))
             self._badge_imgs[k] = im
         return self._badge_imgs[k]
@@ -401,22 +401,27 @@ class App:
                               fill=self.th["glow"], tags=("dyn",))
         c.create_text(x, y, text=text, font=font, anchor=anchor, fill=color, tags=("dyn",))
 
-    def _icon(self, bitmap, x, y, color, cap: str | None = None) -> None:
-        """'#' pixels in ``color``; 'c' pixels (a mushroom cap) in ``cap`` (default: ``color``)."""
+    def _shades(self, color: str, accent: str | None = None, fade: float = 0.0) -> dict[str, str]:
+        """The colour of each mark in an icon (see bosses.py). Without an accent of its own
+        everything is drawn in shades of ``color``; ``fade`` sinks the accent into the background."""
+        bg, accent = self.th["bg"], accent or color
+        return {"#": color, "o": _mix(color, bg, 0.45), "c": _mix(accent, bg, fade),
+                "k": _mix(_mix(accent, bg, 0.45), bg, fade), "w": _mix(_mix(accent, "#FFFFFF", 0.65), bg, fade)}
+
+    def _icon(self, bitmap, x, y, color, accent: str | None = None, fade: float = 0.0) -> None:
         p = self.px
-        for mark, col in (("#", color), ("c", cap or color)):
+        for mark, col in self._shades(color, accent, fade).items():
             for row, start, length in _runs(bitmap, mark):
-                self.canvas.create_rectangle(x + start * p, y + row * p, x + (start + length) * p - 1,
-                                             y + (row + 1) * p - 1, fill=col, width=0, tags=("dyn", "icon"))
+                # Tk doesn't fill the right and bottom edge itself, so these meet without gaps
+                self.canvas.create_rectangle(x + start * p, y + row * p, x + (start + length) * p,
+                                             y + (row + 1) * p, fill=col, width=0, tags=("dyn", "icon"))
 
     def _boss_icon(self, boss: str, x, y, color, state: str = "") -> None:
-        """Boss icon; state 'pulse' / 'cooldown' tints the fixed-colour cap to match."""
-        cap = bosses.CAPS.get(boss)
-        if cap and state == "pulse":
-            cap = color
-        elif cap and state == "cooldown":
-            cap = _mix(cap, self.th["bg"], 0.6)
-        self._icon(bosses.ICONS[boss], x, y, color, cap)
+        """Boss icon; state 'pulse' / 'cooldown' tints its fixed colour to match."""
+        accent = bosses.ACCENTS.get(boss)
+        if accent and state == "pulse":
+            accent = color
+        self._icon(bosses.ICONS[boss], x, y, color, accent, fade=0.6 if state == "cooldown" else 0.0)
 
     def _fit(self, text: str, room: int, font) -> str:
         if font.measure(text) <= room:
