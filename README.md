@@ -67,6 +67,66 @@ boss has and how many are up), or scroll the mouse wheel over it to flip through
 - Timers keep running while the app is closed. They're saved with your settings in
   `%APPDATA%\PhosphorCount\config.json`.
 
+## Adding kill times you wrote down
+
+Been noting kills on paper or in a chat? Turn them all into running timers at once.
+
+<p align="center">
+  <img src="docs/add_kill_times.png" width="640" alt="The Add kill times window with four rows filled in: Mushmom on channels 25 and 7, Shade on channels 31 and 32. Each row shows the kill time, when the boss is back up and how long is left.">
+</p>
+
+1. Right-click the overlay and pick **Add kill times...**
+2. On each row, click the boss to change it, then type the **channel** and **when it died** by your own
+   clock. **Tab** or **Enter** moves to the next box, and a new row appears as you fill the last one.
+3. Check **BACK UP AT**. It shows when that boss respawns and how long is left. Red means it's already up.
+4. Press **ADD n TIMERS**. Nothing is added until you do.
+
+In the picture, Mushmom on Ch. 25 died at 2:44 PM. Its respawn time is 80 minutes, so it's back at 4:04 PM.
+
+**Good to know**
+
+- **Times:** `4:34 PM`, `434p` and `16:34` all work. Without AM or PM, it takes the last time your clock
+  said that. Just after midnight, `11:50 PM` means yesterday.
+- **Paste a whole list:** copy lines like `25 4:34 PM` or `Shade ch 3 4:50 PM` and paste them into any
+  box. Each line gets its own row.
+- **Respawn times** are the ones you've set for each boss. If one looks wrong, press **CANCEL**, pick that
+  boss on the overlay and change it with right-click > **Respawn time**.
+- **REPLACES** on a row means that channel already has a timer running, and adding this one replaces it.
+
+## Sending your timers to a friend
+
+There are two ways, and both give your friend a copy. To share one live list instead, use a
+[group session](#group-sessions).
+
+| | Clipboard | Share code |
+|---|---|---|
+| **You** | Right-click > **Export timers > Clipboard**, then paste it in a chat | Right-click > **Export timers > Share code...** and send them the 6-letter code |
+| **Your friend** | Copies all of the text, then right-click > **Import timers > Clipboard** | Right-click > **Import timers > Share code...** and types the code |
+| **Good for** | Leaving it in a chat for later | Friends who are online right now |
+
+If you have timers for more than one boss, it asks whether to send the one on screen or all of them.
+If your friend already has a different time on one of the channels, they see both and choose
+**REPLACE MINE** or **ONLY ADD n NEW**.
+
+**Clipboard** text is readable as it is, and it converts to your friend's time zone when they import it:
+
+```
+Phosphor Count: 3 timers, Dec 28 2026, 4:52 PM (UTC-5)
+Mushmom Ch. 12: killed 4:34:10 PM, up at 5:54:10 PM
+Mushmom Ch. 40: not started
+Shade Ch. 3: killed 3:20:00 PM, up at 4:40:00 PM
+```
+
+Lines that are cut off or incomplete are listed for your friend instead of guessed.
+
+**Share codes** stay open until you close them:
+
+- You see **SHARE COMPLETE** when someone has your timers. Pick **STOP SHARING**, or **KEEP SHARING** if
+  someone else wants them too.
+- While the code is open, the header shows it. Click it to copy the code again or stop.
+- Friends get your list as it is when they type the code, including kills you've added since.
+- Closing the app closes the code. Codes use the same server as group sessions.
+
 ## Group sessions
 
 Hunt with friends on one shared set of timers.

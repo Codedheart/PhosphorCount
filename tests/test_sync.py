@@ -221,3 +221,80 @@ def test_transfer_between_bosses_in_a_group(server):
         assert server.rejected == 0
     finally:
         a.stop(); b.stop()
+
+
+# ------------------------------------------------------------- share codes
+def test_share_code_hands_over_a_copy_and_tells_the_host(server):
+    q, now = queue.Queue(), time.time()
+    s = sync.Share.open(server.url, q.put, [("mm", 12, now - 600, 4800), ("sh", 3, None, 3600)])
+    s.start()
+    try:
+        first = wait_for(q, lambda m: m[0] == "state" and m[2])[2]
+        got = sync.fetch_timers(server.url, s.code)
+        assert [(b, ch, d) for b, ch, _k, d in got] == [("mm", 12, 4800), ("sh", 3, 3600)]
+        assert abs(got[0][2] - (now - 600)) < 1.5 and got[1][2] is None       # my clock, not the server's
+        time.sleep(0.3)
+        assert q.empty()                       # looking doesn't count as taking
+        sync.confirm_share(server.url, s.code)
+        assert wait_for(q, lambda m: m[0] == "state")[2]["updated"] != first["updated"]
+        assert server.rejected == 0
+    finally:
+        s.close()
+
+
+def test_share_follows_the_hosts_list_without_a_false_receipt(server):
+    q, now = queue.Queue(), time.time()
+    s = sync.Share.open(server.url, q.put, [("mm", 1, now - 600, 4800), ("mm", 2, now - 600, 4800)])
+    s.start()
+    try:
+        first = wait_for(q, lambda m: m[0] == "state" and m[2])[2]
+        s.change([("mm", 1)], [("mm", 2, now - 5, 4800), ("sh", 9, now - 50, 4800)])
+        room = wait_for(q, lambda m: m[0] == "state" and "sh-ch9" in m[2].get("timers", {}))[2]
+        assert room["updated"] == first["updated"] and server.rejected == 0
+        got = {(b, ch): k for b, ch, k, _d in sync.fetch_timers(server.url, s.code)}
+        assert set(got) == {("mm", 2), ("sh", 9)} and abs(got[("mm", 2)] - (now - 5)) < 1.5
+        # an emptied list is still an open code
+        s.change([("mm", 2), ("sh", 9)], [])
+        wait_for(q, lambda m: m[0] == "state" and "timers" not in m[2])
+        assert sync.fetch_timers(server.url, s.code) == []
+    finally:
+        s.close()
+
+
+def test_share_code_is_not_a_group_and_closing_it_is_final(server):
+    s = sync.Share.open(server.url, lambda m: None, [("mm", 1, None, 4800)])
+    with pytest.raises(SyncError, match="USE IMPORT"):
+        Session.join(server.url, s.code, lambda m: None)
+    s.close()
+    end = time.time() + 5
+    while server.tree and server.tree["rooms"].get(s.code) and time.time() < end:
+        time.sleep(0.02)
+    sync.confirm_share(server.url, s.code)          # a late receipt doesn't bring the room back
+    with pytest.raises(SyncError, match="NO TIMERS"):
+        sync.fetch_timers(server.url, s.code)
+
+
+def test_import_from_a_group_code_leaves_the_group_alone(server):
+    a = Session.host(server.url, lambda m: None, timers=[("mm", 5, time.time() - 60, 4800)])
+    before = server.tree["rooms"][a.code]["updated"]
+    assert len(sync.fetch_timers(server.url, a.code)) == 1
+    sync.confirm_share(server.url, a.code)
+    assert server.tree["rooms"][a.code]["updated"] == before
+    server.tree["rooms"][a.code]["updated"] -= (sync.EXPIRE_SEC + 3600) * 1000
+    with pytest.raises(SyncError, match="EXPIRED"):
+        sync.fetch_timers(server.url, a.code)
+
+
+def test_adding_earlier_kills_to_a_group(server):
+    qa, now = queue.Queue(), time.time()
+    a = Session.host(server.url, qa.put, timers=[("mm", 5, now - 60, 4800)])
+    a.start()
+    try:
+        state_where(qa, a, lambda t: 5 in t)
+        a.put_timers([("mm", 5, now - 1000, 4800), ("mm", 6, now - 2000, 4800)])    # one replaces, one is new
+        room = state_where(qa, a, lambda t: 6 in t and 5 in t)
+        t = timers_from_room(room)["mm"]
+        assert abs(t[5][0] - a.offset - (now - 1000)) < 1 and abs(t[6][0] - a.offset - (now - 2000)) < 1
+        assert server.rejected == 0
+    finally:
+        a.stop()

@@ -11,7 +11,7 @@ import webbrowser
 import tkinter.font as tkfont
 from pathlib import Path
 
-from . import bosses, sync, themes, updater, winapi
+from . import bosses, exchange, sync, themes, updater, winapi
 from .config import APP_NAME, Config, data_dir
 from .version import VERSION
 from .timers import (CH_MAX, SORT_CHANNEL, SORT_TIME, Board, channel_text_ok, fmt_clock,
@@ -76,6 +76,24 @@ def _runs(bitmap: list[str], mark: str = "#"):
                 x += 1
 
 
+def _timers(n: int, verb: bool = False) -> str:
+    """'3 TIMERS' for headers, '3 timers are' for sentences."""
+    if verb:
+        return "1 timer is" if n == 1 else f"{n} timers are"
+    return f"{n} TIMER{'S' if n != 1 else ''}"
+
+
+def _by_channel(rows) -> dict[tuple, tuple]:
+    return {(r.boss, r.channel): (r.killed_at, r.duration) for r in rows}
+
+
+def _differs(a: tuple, b: tuple) -> bool:
+    """Another kill or respawn time, rather than the group's clock being measured again."""
+    if a[0] is None or b[0] is None:
+        return a != b
+    return abs(a[0] - b[0]) > 1.5 or a[1] != b[1]
+
+
 class App:
     def __init__(self) -> None:
         winapi.set_dpi_aware()
@@ -113,6 +131,14 @@ class App:
         self.grp_state = ""                         # "", "joining", "live", "reconnecting"
         self.pend_keep: dict[tuple, float] = {}     # (boss, channel) -> until: our adds not echoed yet
         self.pend_skip: dict[tuple, float] = {}     # (boss, channel) -> until: our deletes not echoed yet
+        self.share: sync.Share | None = None        # a share code of ours that's open
+        self.share_boards = None                    # the lists it hands out (solo or that group's)
+        self.share_boss: str | None = None          # one boss's timers, or None for all of them
+        self.share_sent: dict[tuple, tuple] = {}    # what's under the code now
+        self.share_seen = None                      # the room's "updated": changes when somebody takes a copy
+        self.share_count = 0
+        self.share_news = False                     # a copy was taken while another dialog was open
+        self.share_busy = ""                        # header text while a code is made or read
         self._badge_imgs: dict = {}
 
         self.root = tk.Tk()
@@ -467,6 +493,14 @@ class App:
         elif self.update_busy:
             self._text(L, hy, self._fit(self.update_busy, room, self.f_small), self.f_small, th["warn"],
                        glow=False)
+        elif self.share_busy:
+            self._text(L, hy, self._fit(self.share_busy, room, self.f_small), self.f_small, th["warn"],
+                       glow=False)
+        elif self.share:
+            txt = self._fit(f"SHARE {self.share.code}", room, self.f_small)
+            self._hit(L - 3, 4, L + self.f_small.measure(txt) + 3, self.hh, "share")
+            self._text(L, hy, txt, self.f_small,
+                       th["fg"] if self.hover == ("share", None) else th["warn"], glow=False)
         elif self.update_rel:
             txt = self._fit(f"UPDATE {self.update_rel.tag} >", room, self.f_small)
             self._hit(L - 3, 4, L + self.f_small.measure(txt) + 3, self.hh, "update")
@@ -641,6 +675,7 @@ class App:
         try:
             self._drain_updates()
             self._drain_group()
+            self._update_share()
             if not self._closing:
                 self._render()
         except Exception:
@@ -671,6 +706,8 @@ class App:
             self.copy_status(uid)
         elif kind == "update":
             self.offer_update()
+        elif kind == "share":
+            self.share_dialog()
         elif kind == "group":
             self.group_dialog()
         elif kind == "boss":
@@ -872,6 +909,259 @@ class App:
             self._layout()
         else:
             self._render()
+
+    # ------------------------------------------------- kill times by hand
+    def ask_kill_times(self) -> None:
+        if self.dialog:
+            self.dialog.close()
+        self.dialog = KillTimesDialog(self)
+
+    def _clock_offset(self) -> float:
+        """The lists' clock minus this PC's: zero, except in a group (those run on the server's)."""
+        return self.group.offset if self.group else 0.0
+
+    def put_timers(self, rows: list[exchange.Row]) -> None:
+        """Add timers that are already running, replacing whatever is on their channels."""
+        if not rows:
+            return
+        if self.editing is not None:
+            self._end_edit(True)
+        self.hold = None
+        for uid in exchange.apply(rows, self.boards, self._clock_offset()):
+            self.alert.pop(uid, None)
+            self.prev_rem.pop(uid, None)            # already up: it's red, but it doesn't just now flash
+        if self.group:
+            until = time.monotonic() + PENDING_SEC
+            for r in rows:
+                self.pend_keep[(r.boss, r.channel)] = until
+                self.pend_skip.pop((r.boss, r.channel), None)
+            self.group.put_timers([(r.boss, r.channel, r.killed_at, r.duration) for r in rows])
+        self.save()
+        if not any(r.boss == self.boss for r in rows):
+            self.set_boss(rows[0].boss)             # show where they went
+        self._layout()
+
+    # ----------------------------------------------------- export / import
+    def _rows(self, boss: str | None = None, boards=None) -> list[exchange.Row]:
+        """The timers on the lists in use (one boss's, or everyone's), in this PC's clock."""
+        off = self._clock_offset()
+        return [exchange.Row(b, t.channel, None if t.killed_at is None else t.killed_at - off, t.duration)
+                for b, bd in (boards or self.boards).items() if boss in (None, b)
+                for t in bd.timers if not t.fresh]
+
+    def _ask_scope(self, verb: str, then) -> None:
+        """Just this boss's timers or everyone's? Only asked if there's a difference."""
+        n, everything = len(self._rows(self.boss)), len(self._rows())
+        if not everything:
+            self.flash("NO TIMERS TO EXPORT", 4)
+        elif n in (0, everything):
+            then(self.boss if n else None)
+        else:
+            boss = self.boss
+            self._dialog(f"{verb} WHICH TIMERS?",
+                         f"You have {bosses.NAMES[boss]} on screen, and timers for other bosses too.",
+                         [(f"{bosses.SHORT[boss]} ({n})", lambda: then(boss)),
+                          (f"ALL BOSSES ({everything})", lambda: then(None)), ("CANCEL", None)])
+
+    def export_clipboard(self, boss: str | None) -> None:
+        rows = self._rows(boss)
+        self.root.clipboard_clear()
+        self.root.clipboard_append(exchange.to_text(rows, time.time()))
+        self.root.update_idletasks()
+        self.flash(f"COPIED {_timers(len(rows))}", 4)
+
+    def import_clipboard(self) -> None:
+        try:
+            text = self.root.clipboard_get()
+        except tk.TclError:
+            text = ""                               # empty, or a picture
+        got = exchange.from_text(text, time.time(), self.boss, lambda b: self.respawn_min(b) * 60)
+        notes = []
+        if got.bad:
+            lines = [f"  {b if len(b) <= 60 else b[:57] + '...'}" for b in got.bad[:6]]
+            if len(got.bad) > 6:
+                lines.append(f"  and {len(got.bad) - 6} more")
+            notes.append(f"{_timers(len(got.bad), True)} incomplete and couldn't be read:\n" + "\n".join(lines))
+        if got.missing:
+            notes.append(f"The text starts with \"{got.expected} timers\", but {got.missing} of them "
+                         f"{'is' if got.missing == 1 else 'are'} missing. Was all of it copied?")
+        if not got.rows:
+            self._dialog("NO TIMERS TO IMPORT", "\n\n".join(
+                notes or ["Whatever was copied last doesn't have any timers in it.\n\nAsk for the text from "
+                          "Export timers > Clipboard, copy all of it, then try again."]), [("OK", None)])
+            return
+        if not got.has_zone and any(r.killed_at is not None for r in got.rows):
+            notes.append("The text didn't say which time zone it's in, so the times were read as yours.")
+        self.ask_import(got.rows, notes)
+
+    def ask_import(self, rows: list[exchange.Row], notes=(), done=None) -> None:
+        """Bring timers in. Asks first if some would replace times you already have running."""
+        plan = exchange.plan(rows, self.boards, self._clock_offset())
+        if not plan.conflicts:
+            self._import(rows, plan.new, notes, done)
+            return
+        now, off = time.time(), self._clock_offset()
+        lines = []
+        for r in plan.conflicts[:6]:
+            mine = self.boards[r.boss].owner_of(r.channel)
+            lines.append(f"  {bosses.NAMES[r.boss]} Ch. {r.channel}: yours {fmt_clock(mine.remaining(now + off))}, "
+                         f"theirs {fmt_clock(r.killed_at + r.duration - now)}")
+        if len(plan.conflicts) > 6:
+            lines.append(f"  and {len(plan.conflicts) - 6} more")
+        n, new = len(plan.conflicts), len(plan.new)
+        body = (f"You already have a different time on {n} channel{'s' if n != 1 else ''}:\n" + "\n".join(lines)
+                + (f"\n\n{_timers(new, True)} on {'a channel' if new == 1 else 'channels'} you don't have yet." if new else "")
+                + "".join(f"\n\n{x}" for x in notes))
+        # worked out again when they answer: the lists can change while this is open
+        def go(replace: bool) -> None:
+            p = exchange.plan(rows, self.boards, self._clock_offset())
+            self._import(rows, p.new + (p.conflicts if replace else []), (), done)
+        self._dialog(f"IMPORT {_timers(len(rows))}", body,
+                     [("REPLACE MINE", lambda: go(True)),
+                      (f"ONLY ADD {new} NEW" if new else "KEEP MINE", lambda: go(False)), ("CANCEL", None)], wide=True)
+
+    def _import(self, rows, chosen, notes, done) -> None:
+        self.put_timers(chosen)
+        n = len(chosen)
+        self.flash(f"IMPORTED {_timers(n)}" if n else "NOTHING NEW TO IMPORT", 5)
+        if done:
+            done()
+        if notes:
+            self._dialog(f"IMPORTED {n} TIMER{'S' if n != 1 else ''}", "\n\n".join(notes), [("OK", None)],
+                         wide=True)
+
+    # --------------------------------------------------------- share codes
+    def ask_share(self) -> None:
+        if not (self.share or self.share_busy or self._need_server()):
+            self._ask_scope("SHARE", self.start_share)
+
+    def start_share(self, boss: str | None) -> None:
+        if self.share or self.share_busy:
+            return
+        server, rows = self._server(), self._rows(boss)
+        self.share_boss, self.share_boards = boss, self.boards
+        self.share_sent = _by_channel(rows)
+        self.share_busy = "MAKING A CODE..."
+        timers = [(r.boss, r.channel, r.killed_at, r.duration) for r in rows]
+
+        def work():
+            try:
+                self.grp_q.put(("shared", sync.Share.open(server, self.grp_q.put, timers), None))
+            except sync.SyncError as e:
+                self.grp_q.put(("sharefail", None, str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def ask_share_code(self) -> None:
+        if not (self.share_busy or self._need_server()):
+            self._dialog("IMPORT FROM A SHARE CODE", "Type the 6-letter code from whoever is sharing their timers.",
+                         [("IMPORT", self.fetch_share), ("CANCEL", None)], entry=True)
+
+    def fetch_share(self, text: str) -> None:
+        code = sync.normalize_code(text or "")
+        if not code:
+            self.flash("THAT'S NOT A SHARE CODE", 4)
+            return
+        server = self._server()
+        self.share_busy = "GETTING TIMERS..."
+
+        def work():
+            try:
+                self.grp_q.put(("fetched", None, sync.fetch_timers(server, code), code))
+            except sync.SyncError as e:
+                self.grp_q.put(("sharefail", None, str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _share_result(self, kind: str, share, what, code: str = "") -> None:
+        """A code was made for us, or somebody else's was read."""
+        self.share_busy = ""
+        if kind == "sharefail":
+            self.flash(what, 5)
+        elif kind == "shared":
+            self.share, self.share_seen, self.share_count = share, None, 0
+            share.start()
+            self.share_dialog()
+        elif not what:
+            self.flash("NO TIMERS UNDER THAT CODE", 5)
+        else:
+            server = self._server()
+
+            def thank():
+                try:
+                    sync.confirm_share(server, code)
+                except sync.SyncError:
+                    pass                            # the timers are here; the host just isn't told
+            self.ask_import([exchange.Row(*r) for r in what],
+                            done=lambda: threading.Thread(target=thank, daemon=True).start())
+
+    def _share_event(self, kind: str, what) -> None:
+        if kind == "state":
+            if what is None:
+                self.stop_share("SHARING ENDED")
+                return
+            seen = what.get("updated")
+            if self.share_seen is not None and seen != self.share_seen:
+                self.share_count += 1
+                self.flash("SHARE COMPLETE", 6)
+                if self.dialog and self.dialog.tag != "share":
+                    self.share_news = True          # don't throw away what they're typing
+                else:
+                    self.share_dialog()
+            self.share_seen = seen
+        elif kind == "error":
+            self.flash(what, 4)
+
+    def _update_share(self) -> None:
+        """While a code is open it hands out the list as it is now, not as it was."""
+        if not self.share:
+            return
+        if self.share_news and not self.dialog:
+            self.share_dialog()
+        if self.share_boards is not self.boards:
+            return                                  # joined or left a group since: leave it as it was
+        now = _by_channel(self._rows(self.share_boss))
+        was = self.share_sent
+        changed = [k for k, v in now.items() if k not in was or _differs(v, was[k])]
+        gone = [k for k in was if k not in now]
+        if changed or gone:
+            self.share_sent = now
+            self.share.change(gone, [(*k, *now[k]) for k in changed])
+
+    def share_dialog(self) -> None:
+        if not self.share:
+            return
+        self.share_news = False
+        code, n = self.share.code, self.share_count
+        spaced = f"{code[:3]} {code[3:]}"
+        what = f"your {bosses.NAMES[self.share_boss]} timers" if self.share_boss else "your timers"
+        if n:
+            self._dialog("SHARE COMPLETE",
+                         f"{n} {'person has' if n == 1 else 'people have'} copied {what}.\n\n"
+                         f"Keep the code {spaced} open if someone else wants them too.",
+                         [("STOP SHARING", self.stop_share), ("KEEP SHARING", None),
+                          ("COPY CODE", self.copy_share_code)], tag="share")
+        else:
+            self._dialog("SHARING YOUR TIMERS",
+                         f"Code:  {spaced}\n\nFriends right-click, pick Import timers > Share code and type it. "
+                         f"They get a copy of {what}; nobody can change yours.\n\n"
+                         "You'll be told here when someone has them.",
+                         [("COPY CODE", self.copy_share_code), ("STOP SHARING", self.stop_share),
+                          ("HIDE", None)], tag="share")
+
+    def copy_share_code(self) -> None:
+        if self.share:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.share.code)
+            self.root.update_idletasks()
+            self.flash(f"COPIED CODE {self.share.code}", 3)
+
+    def stop_share(self, msg: str = "STOPPED SHARING") -> None:
+        if not self.share:
+            return
+        self.share.close()
+        self.share, self.share_boards, self.share_news = None, None, False
+        if self.dialog and self.dialog.tag == "share":
+            self.dialog.close()
+        self.flash(msg, 4)
 
     # --------------------------------------------------- channel editing
     def _start_edit(self, uid: int) -> None:
@@ -1278,6 +1568,12 @@ class App:
             except queue.Empty:
                 break
             kind, s = msg[0], msg[1]
+            if kind in ("shared", "sharefail", "fetched"):
+                self._share_result(*msg)
+                continue
+            if self.share is not None and s is self.share:
+                self._share_event(kind, msg[2])
+                continue
             if kind == "joined":
                 self._enter_group(s, msg[2])
                 continue
@@ -1333,10 +1629,12 @@ class App:
         if changed:
             self._render()
 
-    def _dialog(self, title: str, body: str, buttons, entry: bool = False) -> None:
+    def _dialog(self, title: str, body: str, buttons, entry: bool = False, tag: str = "",
+                wide: bool = False) -> None:
         if self.dialog:
             self.dialog.close()
-        self.dialog = Dialog(self, title, body, buttons, entry=entry)
+        self.dialog = Dialog(self, title, body, buttons, entry=entry, wide=wide)
+        self.dialog.tag = tag
 
     def quit(self) -> None:
         if self._closing:
@@ -1344,6 +1642,8 @@ class App:
         self._closing = True
         if self.group:
             self.group.stop()        # leave the room as it is; we rejoin it next start
+        if self.share:
+            self.share.close()       # a code nobody is behind any more
         if self.editing is not None:
             self._end_edit(True)
         if self.root.winfo_viewable():
@@ -1360,8 +1660,23 @@ class App:
                   activeforeground=th["fg"], font=self.f_small)
         m = tk.Menu(self.root, **mk)
         m.add_command(label="Add timer", command=self.add_timer)
+        m.add_command(label="Add kill times...", command=self.ask_kill_times)
         m.add_command(label="Clear all timers...", command=self.ask_clear,
                       state="normal" if self.board.timers else "disabled")
+        m.add_separator()
+        subi = tk.Menu(m, **mk)
+        subi.add_command(label="Clipboard", command=self.import_clipboard)
+        subi.add_command(label="Share code...", command=self.ask_share_code)
+        m.add_cascade(label="Import timers", menu=subi)
+        sube = tk.Menu(m, **mk)
+        sube.add_command(label="Clipboard", command=lambda: self._ask_scope("COPY", self.export_clipboard))
+        if self.share:
+            sube.add_command(label=f"Share code {self.share.code}...", command=self.share_dialog)
+            sube.add_command(label="Stop sharing", command=self.stop_share)
+        else:
+            sube.add_command(label="Share code...", command=self.ask_share)
+        m.add_cascade(label="Export timers", menu=sube,
+                      state="normal" if self.share or self._rows() else "disabled")
         m.add_separator()
         sv = tk.StringVar(value=self.cfg["sort"])
         m.add_radiobutton(label="Sort by channel", value=SORT_CHANNEL, variable=sv,
@@ -1510,21 +1825,14 @@ class App:
 class Dialog:
     """Small CRT-styled message box beside the main window (no white system dialogs)."""
 
-    def __init__(self, app: App, title: str, body: str, buttons, entry: bool = False) -> None:
+    tag = ""
+
+    def __init__(self, app: App, title: str, body: str, buttons, entry: bool = False,
+                 wide: bool = False) -> None:
         self.app = app
         self.var = None
         th = app.th
-        self.win = w = tk.Toplevel(app.root, bg=th["dim"], padx=1, pady=1)
-        w.overrideredirect(True)
-        w.attributes("-topmost", True)
-        inner = tk.Frame(w, bg=th["bg"], padx=12, pady=10, highlightthickness=1,
-                         highlightbackground=th["glow"])
-        inner.pack(fill="both", expand=True)
-        width = max(280, app.f_mid.measure("M") * 34)
-        tk.Label(inner, text=title, bg=th["bg"], fg=th["warn"], font=app.f_mid, anchor="w",
-                 justify="left").pack(fill="x")
-        tk.Label(inner, text=body, bg=th["bg"], fg=th["fg"], font=app.f_small, anchor="w",
-                 justify="left", wraplength=width).pack(fill="x", pady=(6, 10))
+        inner = self._open(title, body, wide)
         if entry:
             self.var = tk.StringVar()
             e = tk.Entry(inner, textvariable=self.var, font=app.f_time, width=8, relief="flat", bd=0,
@@ -1535,21 +1843,47 @@ class Dialog:
             e.bind("<Return>", lambda _e: self._click(first))
             e.bind("<Escape>", lambda _e: self.close())
             self.entry = e
+        self._button_row(inner, [(label, lambda a=action: self._click(a)) for label, action in buttons])
+        self._show(self.entry if entry else None)
+
+    def _open(self, title: str, body: str, wide: bool = False) -> tk.Frame:
+        app = self.app
+        th = app.th
+        self.win = w = tk.Toplevel(app.root, bg=th["dim"], padx=1, pady=1)
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        inner = tk.Frame(w, bg=th["bg"], padx=12, pady=10, highlightthickness=1,
+                         highlightbackground=th["glow"])
+        inner.pack(fill="both", expand=True)
+        width = max(280, app.f_small.measure("M") * 58 if wide else app.f_mid.measure("M") * 34)
+        tk.Label(inner, text=title, bg=th["bg"], fg=th["warn"], font=app.f_mid, anchor="w",
+                 justify="left").pack(fill="x")
+        tk.Label(inner, text=body, bg=th["bg"], fg=th["fg"], font=app.f_small, anchor="w",
+                 justify="left", wraplength=width).pack(fill="x", pady=(6, 10))
+        return inner
+
+    def _button_row(self, inner, buttons) -> list[tk.Label]:
+        th = self.app.th
         row = tk.Frame(inner, bg=th["bg"])
         row.pack(fill="x")
-        self._buttons = list(buttons)
+        out = []
         for label, action in buttons:
-            b = tk.Label(row, text=f"[ {label} ]", bg=th["bg"], fg=th["mid"], font=app.f_small,
+            b = tk.Label(row, text=f"[ {label} ]", bg=th["bg"], fg=th["mid"], font=self.app.f_small,
                          cursor="hand2")
             b.pack(side="left", padx=(0, 10))
             b.bind("<Enter>", lambda e, b=b: b.configure(fg=th["fg"], bg=th["glow"]))
             b.bind("<Leave>", lambda e, b=b: b.configure(fg=th["mid"], bg=th["bg"]))
-            b.bind("<Button-1>", lambda e, a=action: self._click(a))
+            b.bind("<Button-1>", lambda e, a=action: a())
+            out.append(b)
+        return out
+
+    def _show(self, focus=None) -> None:
+        w = self.win
         w.bind("<Escape>", lambda e: self.close())
         w.update_idletasks()
         self._place()
-        if entry:
-            w.after(50, lambda: (winapi.foreground(w.winfo_id()), w.focus_force(), self.entry.focus_force()))
+        if focus is not None:
+            w.after(50, lambda: (winapi.foreground(w.winfo_id()), w.focus_force(), focus.focus_force()))
 
     def _place(self) -> None:
         root, w = self.app.root, self.win
@@ -1572,3 +1906,220 @@ class Dialog:
             self.win.destroy()
         if self.app.dialog is self:
             self.app.dialog = None
+
+
+class KillTimesDialog(Dialog):
+    """Kill times somebody wrote down before opening the app: a boss, a channel and a clock time per
+    row. Each row says when that boss is up as it's typed, and nothing is added until they're all in."""
+
+    MIN_ROWS, SHOWN = 3, 8
+
+    def __init__(self, app: App) -> None:
+        self.app, self.var = app, None
+        self.rows: list[dict] = []
+        self.inner = self._open("ADD KILL TIMES", "", wide=True)
+        self.info = self.inner.winfo_children()[1]
+        th = app.th
+        self.view = tk.Canvas(self.inner, bg=th["bg"], highlightthickness=0, bd=0)
+        self.view.pack(fill="x", pady=(0, 4))
+        self.grid = tk.Frame(self.view, bg=th["bg"])
+        self.view.create_window(0, 0, window=self.grid, anchor="nw")
+        for col, text in enumerate(("BOSS", "CH.", "KILLED AT", "BACK UP AT")):
+            tk.Label(self.grid, text=text, bg=th["bg"], fg=th["dim"], font=app.f_small, anchor="w").grid(
+                row=0, column=col, sticky="w", padx=(0, 12))
+        # the widest answer, so the window doesn't change size while you type
+        self.grid.grid_columnconfigure(3, minsize=app.f_small.measure("12:00 PM, REPLACES -000:00") + 4)
+        self.note = tk.Label(self.inner, text="", bg=th["bg"], fg=th["late"], font=app.f_small, anchor="w")
+        self.note.pack(fill="x", pady=(0, 6))
+        self.ok, _cancel = self._button_row(self.inner, [("ADD TIMERS", self.submit), ("CANCEL", self.close)])
+        for _ in range(self.MIN_ROWS):
+            self._add_row()
+        self.refresh()
+        self._show(self.rows[0]["ch_box"])
+        self._tick()
+
+    # ------------------------------------------------------------- rows
+    def _add_row(self) -> dict:
+        app, th = self.app, self.app.th
+        i = len(self.rows) + 1
+        r: dict = {"boss": self.rows[-1]["boss"] if self.rows else app.boss,
+                   "ch": tk.StringVar(), "time": tk.StringVar()}
+        b = r["badge"] = tk.Label(self.grid, bg=th["bg"], fg=th["mid"], font=app.f_mid, compound="left",
+                                  cursor="hand2", anchor="w")
+        b.grid(row=i, column=0, sticky="w", padx=(0, 12), pady=2)
+        b.bind("<Button-1>", lambda e: self._pick_boss(r))
+        box = dict(relief="flat", bd=0, bg=th["glow"], fg=th["fg"], insertbackground=th["fg"], font=app.f_mid,
+                   selectbackground=th["dim"], selectforeground=th["fg"],
+                   highlightthickness=1, highlightbackground=th["dim"], highlightcolor=th["fg"])
+        ok = (self.win.register(channel_text_ok), "%P")
+        r["ch_box"] = tk.Entry(self.grid, textvariable=r["ch"], width=4, validate="key", validatecommand=ok, **box)
+        r["time_box"] = tk.Entry(self.grid, textvariable=r["time"], width=11, **box)
+        r["ch_box"].grid(row=i, column=1, sticky="w", padx=(0, 12))
+        r["time_box"].grid(row=i, column=2, sticky="w", padx=(0, 12))
+        r["says"] = tk.Label(self.grid, bg=th["bg"], fg=th["mid"], font=app.f_small, anchor="w")
+        r["says"].grid(row=i, column=3, sticky="w")
+        for box_ in (r["ch_box"], r["time_box"]):
+            for seq in ("<Return>", "<KP_Enter>"):
+                box_.bind(seq, lambda e, x=box_: self._next(x))
+            box_.bind("<FocusIn>", lambda e, x=box_: self._see(x))
+            box_.bind("<<Paste>>", lambda e, r=r: self._paste(r))
+            box_.bind("<MouseWheel>", lambda e: self.view.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        self.rows.append(r)
+        self._set_boss(r, r["boss"])
+        for v in ("ch", "time"):
+            r[v].trace_add("write", lambda *_a: self.refresh())
+        return r
+
+    def _set_boss(self, r: dict, boss: str) -> None:
+        r["boss"] = boss
+        r["badge"].configure(image=self.app._badge_img(boss, self.app.th["mid"]), text=f" {bosses.SHORT[boss]}")
+
+    def _pick_boss(self, r: dict) -> None:
+        app, th = self.app, self.app.th
+        m = tk.Menu(self.win, tearoff=0, bg=th["bg"], fg=th["fg"], activebackground=th["glow"],
+                    activeforeground=th["fg"], font=app.f_mid)
+
+        def pick(boss):
+            self._set_boss(r, boss)
+            for x in self.rows[self.rows.index(r) + 1:]:
+                if self._blank(x):
+                    self._set_boss(x, boss)          # the rows still to fill follow the last choice
+            self.refresh()
+        for b, name in bosses.BOSSES:
+            m.add_command(label=f" {name}  ", image=app._badge_img(b, th["fg"]), compound="left",
+                          command=lambda b=b: pick(b))
+        app._menu_open = True
+        m.bind("<Unmap>", lambda _e: app._menu_closed())
+        w = r["badge"]
+        try:
+            m.tk_popup(w.winfo_rootx(), w.winfo_rooty() + w.winfo_height())
+        finally:
+            m.grab_release()
+            if winapi.IS_WIN:
+                app._menu_closed()
+
+    @staticmethod
+    def _blank(r: dict) -> bool:
+        return not (r["ch"].get().strip() or r["time"].get().strip())
+
+    def _next(self, box) -> str:
+        """Enter goes to the next box, and there's always one more row."""
+        boxes = [x for r in self.rows for x in (r["ch_box"], r["time_box"])]
+        i = boxes.index(box) + 1
+        if i < len(boxes):
+            boxes[i].focus_set()
+            boxes[i].select_range(0, "end")
+        return "break"
+
+    def _paste(self, r: dict) -> str | None:
+        """A whole list pasted at once ('25 4:34 PM' on each line) fills a row per line."""
+        try:
+            text = self.win.clipboard_get()
+        except tk.TclError:
+            return None
+        lines = exchange.notes(text) if "\n" in text.strip() else []
+        if not lines:
+            return None                              # an ordinary paste into this box
+        i = self.rows.index(r)
+        for boss, ch, when in lines[:200]:
+            while i < len(self.rows) and not self._blank(self.rows[i]):
+                i += 1
+            row = self.rows[i] if i < len(self.rows) else self._add_row()
+            if boss:
+                self._set_boss(row, boss)
+            row["ch"].set(ch)
+            row["time"].set(when)
+        return "break"
+
+    # ----------------------------------------------------------- reading
+    def _read(self, r: dict, now: float) -> tuple[exchange.Row | None, str]:
+        """(the timer, '') or (None, what's missing)."""
+        ch, when = r["ch"].get().strip(), r["time"].get().strip()
+        if when:
+            killed, problem = exchange.resolve_kill(when, now)
+            if killed is None:
+                return None, problem
+        if not ch:
+            return None, "WHICH CHANNEL?"
+        if not when:
+            return None, "KILLED WHEN?"
+        if any(x is not r and x["boss"] == r["boss"] and x["ch"].get().strip().isdigit()
+               and int(x["ch"].get()) == int(ch) for x in self.rows):
+            return None, f"CH. {int(ch)} IS HERE TWICE"
+        return exchange.Row(r["boss"], int(ch), killed, self.app.respawn_min(r["boss"]) * 60), ""
+
+    def refresh(self) -> None:
+        app, th, now = self.app, self.app.th, time.time()
+        if not self.rows[-1]["says"].winfo_exists():
+            return
+        if not self._blank(self.rows[-1]):
+            self._add_row()
+        good = 0
+        for r in self.rows:
+            if self._blank(r):
+                r["says"].configure(text="")
+                continue
+            row, problem = self._read(r, now)
+            if row is None:
+                typing = self.win.focus_get() in (r["ch_box"], r["time_box"])
+                r["says"].configure(text=problem, fg=th["dim"] if typing else th["late"])
+                continue
+            good += 1
+            up = row.killed_at + row.duration
+            text = exchange.fmt_time(up)
+            mine = app.boards[row.boss].owner_of(row.channel)
+            if mine is not None and mine.running:
+                text += f", REPLACES {fmt_clock(mine.remaining(app.now()))}"
+                color = th["warn"]
+            else:
+                text += f", UP FOR {fmt_clock(now - up)}" if up <= now else f", {fmt_clock(up - now)} LEFT"
+                color = th["late"] if up <= now else th["fg"]
+            r["says"].configure(text=text, fg=color)
+        self.ok.configure(text=f"[ ADD {_timers(good)} ]" if good else "[ ADD TIMERS ]")
+        self.note.configure(text="")
+        used = list(dict.fromkeys(r["boss"] for r in self.rows if not self._blank(r))) or [self.rows[0]["boss"]]
+        self.info.configure(text=f"When did each boss die, by your clock? It's {exchange.fmt_time(now)} now.\n"
+                            "You can also paste a list, one per line, like 25 4:34 PM.\n\nRespawn: "
+                            + ", ".join(f"{bosses.NAMES[b]} {app.respawn_min(b):g} min" for b in used))
+        self._size()
+
+    def _size(self) -> None:
+        self.grid.update_idletasks()
+        w, h = self.grid.winfo_reqwidth(), self.grid.winfo_reqheight()
+        line = self.rows[0]["badge"].winfo_reqheight() + 4
+        shown = min(h, h - (len(self.rows) - self.SHOWN) * line)
+        self.view.configure(width=w, height=shown, scrollregion=(0, 0, w, h), yscrollincrement=line)
+
+    def _see(self, box) -> None:
+        """Keep the row being typed in view when the list is longer than the window."""
+        self.grid.update_idletasks()
+        top, h = box.winfo_y(), self.grid.winfo_reqheight()
+        seen, shown = self.view.canvasy(0), int(self.view.cget("height"))
+        if top - 4 < seen:
+            self.view.yview_moveto(max(0, top - 4) / h)
+        elif top + box.winfo_reqheight() + 4 > seen + shown:
+            self.view.yview_moveto((top + box.winfo_reqheight() + 6 - shown) / h)
+
+    def _tick(self) -> None:
+        if self.win.winfo_exists():
+            note = self.note.cget("text")
+            self.refresh()
+            self.note.configure(text=note)
+            self.win.after(1000, self._tick)
+
+    def submit(self) -> None:
+        now = time.time()
+        read = [self._read(r, now) for r in self.rows if not self._blank(r)]
+        if not read:
+            self.note.configure(text="NOTHING TO ADD YET")
+            return
+        bad = sum(1 for row, _p in read if row is None)
+        if bad:
+            self.win.focus_set()                     # so unfinished rows show in red
+            self.refresh()
+            self.note.configure(text=f"{_timers(bad)} NOT FINISHED. FIX OR EMPTY THE ROW.")
+            return
+        rows = [row for row, _p in read]
+        self.close()
+        self.app.put_timers(rows)
+        self.app.flash(f"ADDED {_timers(len(rows))}", 4)

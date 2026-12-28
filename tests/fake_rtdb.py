@@ -64,6 +64,9 @@ class FakeRTDB:
             def log_message(self, *a):
                 pass
 
+            def date_time_string(self, timestamp=None):
+                return super().date_time_string(time.time() + fake.skew if timestamp is None else timestamp)
+
             def _parts(self):
                 path = self.path.split("?")[0]
                 assert path.endswith(".json"), path

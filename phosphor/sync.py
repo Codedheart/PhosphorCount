@@ -11,6 +11,9 @@ Rules (firebase-rules.json) do the refereeing on the server:
   * a timer can't be killed again within COOLDOWN_SEC, so if several people press
     the skull at once only the first write lands; the rest get "permission denied"
 
+Share codes (see Share) are the same kind of room without "created", so the published rules cover
+them too. The host only listens; "updated" changing is how it learns that somebody took a copy.
+
 Everything here runs on background threads and reports to the UI through a queue as
 (kind, session, *payload) tuples; nothing touches Tk.
 """
@@ -149,6 +152,17 @@ def adopt_update(timers, offset: float, server_now: float) -> dict:
     return update
 
 
+def replace_updates(timers, offset: float, server_now: float) -> list[dict]:
+    """The same timers as two updates: empty their channels, then fill them in."""
+    fill = adopt_update(timers, offset, server_now)
+    return [{k: SV if k == "updated" else None for k in fill}, fill]
+
+
+def is_share(room: Any) -> bool:
+    """A share code's room, not a group's: groups always say when they were created."""
+    return isinstance(room, dict) and "created" not in room
+
+
 def clear_update(boss: str, channels) -> dict:
     """Remove all of one boss's timers (other bosses are untouched)."""
     update: dict = {f"timers/{key(boss, ch)}": None for ch in channels}
@@ -282,6 +296,8 @@ class Session:
         _check(status)
         if not isinstance(room, dict):
             raise SyncError(f"NO SESSION {code}")
+        if is_share(room):
+            raise SyncError("SHARE CODE: USE IMPORT")
         # judge expiry by the server's clock (HTTP Date) before writing anything,
         # so a failed join doesn't make an old session look fresh again
         server_now = s.rest.last_date or time.time()
@@ -316,6 +332,9 @@ class Session:
             self.offset = server_ms / 1000.0 - (t0 + t1) / 2
             self.post(("offset", self, self.offset))
 
+    def _refresh_clock(self) -> None:
+        self.measure_offset()
+
     # ----------------------------------------------------------- writing
     def send(self, kind: str, update: dict, target: tuple | None = None) -> None:
         """Queue a write. ``target`` is (boss, channel), reported back if the server refuses it."""
@@ -338,6 +357,15 @@ class Session:
     def transfer(self, src: str, dst: str, items) -> None:
         if items:
             self.send("transfer", transfer_update(src, dst, items), None)
+
+    def put_timers(self, timers) -> None:
+        """Add timers that were killed earlier, or replace what's on their channels.
+
+        timers: [(boss, channel, killed_at in this PC's clock or None, duration)]. The rules only
+        take an earlier kill time on an empty channel, so each one is emptied first."""
+        if timers:
+            for upd in replace_updates(timers, self.offset, self.now()):
+                self.send("import", upd, None)
 
     def clear_all(self, boss: str, channels) -> None:
         if channels:
@@ -363,7 +391,7 @@ class Session:
                 if job is None:
                     if time.time() >= next_offset:
                         next_offset = time.time() + OFFSET_EVERY_SEC
-                        self.measure_offset()
+                        self._refresh_clock()
                     continue
                 kind, update, target = job
                 if kind == "end":
@@ -413,6 +441,81 @@ class Session:
                         r.close()
                     except Exception:
                         pass
+
+
+class Share(Session):
+    """Your timers, up for grabs under a code. Others copy them; nobody changes yours.
+
+    Posts the same ("state", share, room) messages as a group. Our own writes leave "updated" alone
+    after the room is made, so when it changes, somebody took a copy (see confirm_share).
+    """
+
+    @classmethod
+    def open(cls, server: str, post, timers) -> "Share":
+        """timers: [(boss, channel, killed_at in this PC's clock or None, duration)]"""
+        rest = Rest(server)
+        for _ in range(5):
+            code = new_code()
+            status, existing = rest.call("GET", f"rooms/{code}")
+            _check(status)
+            if existing is None:
+                s = cls(server, code, post)
+                s.measure_offset()                       # also creates the room
+                status, _ = rest.call("PATCH", s.path, adopt_update(timers, s.offset, s.now()))
+                _check(status)
+                return s
+        raise SyncError("COULDN'T MAKE A CODE, TRY AGAIN")
+
+    def _refresh_clock(self) -> None:
+        pass                                             # would look like somebody took a copy
+
+    def change(self, gone, timers) -> None:
+        """Your list changed while the code is open. gone: [(boss, channel)]"""
+        updates = [{f"timers/{key(b, ch)}": None for b, ch in gone}]
+        updates += replace_updates(timers, self.offset, self.now()) if timers else []
+        for upd in updates:
+            upd.pop("updated", None)
+            if upd:
+                self.send("share", upd, None)
+
+    def close(self) -> None:
+        """Take the code down. Finishes in the background, even while the app is closing."""
+        self.stop()
+
+        def work():
+            try:
+                self.rest.call("DELETE", self.path, timeout=5.0)
+            except SyncError:
+                pass                                     # it expires by itself
+        threading.Thread(target=work, name="share-close").start()
+
+
+def fetch_timers(server: str, code: str) -> list[tuple[str, int, float | None, float]]:
+    """Copy the timers behind a share code (or a group's code) without touching the room.
+
+    Returns [(boss, channel, killed_at in this PC's clock or None, duration)].
+    """
+    rest = Rest(server)
+    status, room = rest.call("GET", f"rooms/{code}")
+    _check(status)
+    if not isinstance(room, dict):
+        raise SyncError(f"NO TIMERS UNDER {code}")
+    now = time.time()
+    # the reply's Date header is cut to whole seconds
+    offset = rest.last_date + 0.5 - now if rest.last_date else 0.0
+    upd = room.get("updated")
+    if isinstance(upd, (int, float)) and now + offset - upd / 1000 > EXPIRE_SEC:
+        raise SyncError(f"CODE {code} EXPIRED")
+    return [(b, ch, None if ka is None else min(now, ka - offset), d)
+            for b, chans in timers_from_room(room).items() for ch, (ka, d) in sorted(chans.items())]
+
+
+def confirm_share(server: str, code: str) -> None:
+    """Tell the host their timers arrived. Never brings back a code that was just taken down."""
+    rest = Rest(server)
+    status, room = rest.call("GET", f"rooms/{code}")
+    if status < 400 and is_share(room):
+        rest.call("PUT", f"rooms/{code}/updated", SV)
 
 
 def _check(status: int) -> None:
