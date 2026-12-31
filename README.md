@@ -1,7 +1,7 @@
 # Phosphor Count
 
-A small always-on-top **boss respawn timer** for **MapleStory Classic**, with one countdown per channel. It's
-just a timer: it never reads the screen or touches the game.
+A small always-on-top **boss respawn timer** for **MapleStory Classic**, with one countdown per channel. It
+never touches the game or presses keys for you.
 
 <p align="center">
   <a href="docs/demo.mp4"><img src="docs/demo.gif" width="800" alt="Demo of Phosphor Count: starting a timer, a boss coming back up, switching bosses and sharing timers with a group"></a>
@@ -41,6 +41,16 @@ just a timer: it never reads the screen or touches the game.
 - Timers keep counting while the app is closed.
 
 **Bosses:** Mushmom, Zombie Mushmom, Stumpy, Shade, Rotting Mushmom and King Clang.
+
+## See who's up in the game's channel menu
+
+Right-click > **Mark channels in the game's menu**, then open **CHANGE CHANNEL** in the game. Every channel
+whose timer has run out gets a green border, so you can see where to go next.
+
+- It marks the boss you have on screen in Phosphor Count. Switch boss and the borders switch too.
+- The borders disappear when you close the menu, and you can click right through them.
+- **This is off until you turn it on**, because it has to look at the screen to find the menu. It only looks while
+  the game is in front and a boss is up. Nothing is saved or sent anywhere.
 
 ## Group sessions
 

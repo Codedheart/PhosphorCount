@@ -11,7 +11,7 @@ import webbrowser
 import tkinter.font as tkfont
 from pathlib import Path
 
-from . import bosses, exchange, sync, themes, updater, winapi
+from . import bosses, chanmenu, exchange, sync, themes, updater, winapi
 from .config import APP_NAME, Config, data_dir
 from .version import VERSION
 from .timers import (CH_MAX, SORT_CHANNEL, SORT_TIME, Board, channel_text_ok, fmt_clock,
@@ -22,6 +22,8 @@ HOLD_SEC = 3.0        # hold the X this long to delete a timer
 ALERT_SEC = 8.0       # how long a row flashes when its boss is due
 TICK_MS = 200
 UPDATE_CHECK_MS = 3600 * 1000           # while open: look for a newer release hourly (just a notice)
+MARK_MS = 50                            # how often the channel menu's borders are brought up to date
+MARK_COLOR, MARK_CLEAR = "#00C82B", "#010203"   # green borders; the second colour is see-through
 STARTUP_UPDATE_SEC = 60                 # at launch: give up updating after this long and carry on
 PENDING_SEC = 6.0     # how long our own group edits are trusted before the server echoes them
 
@@ -139,6 +141,8 @@ class App:
         self.share_count = 0
         self.share_news = False                     # a copy was taken while another dialog was open
         self.share_busy = ""                        # header text while a code is made or read
+        self.watcher: chanmenu.Watcher | None = None    # finds the game's channel menu, if turned on
+        self.marks: Marks | None = None                 # the borders drawn on it
         self._badge_imgs: dict = {}
 
         self.root = tk.Tk()
@@ -180,6 +184,7 @@ class App:
         self.root.after(TICK_MS, self._tick)
         self.root.after(530, self._blink)
         self.root.after(2000, self._keep_on_top)
+        self.root.after(MARK_MS, self._mark_tick)
         self._starting = True              # until the launch-time update check is done
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self._report_last_update()
@@ -905,6 +910,8 @@ class App:
             self._set_alpha()
         if key == "hide_from_capture":
             self._apply_win_styles()
+            if self.marks:
+                self.marks.style()
         if relayout:
             self._layout()
         else:
@@ -1162,6 +1169,41 @@ class App:
         if self.dialog and self.dialog.tag == "share":
             self.dialog.close()
         self.flash(msg, 4)
+
+    # ------------------------------------- borders on the game's channel menu
+    def due_channels(self) -> list[int]:
+        """Channels on the list on screen whose boss is back up."""
+        now = self.now()
+        return sorted(t.channel for t in self.board.timers
+                      if not t.fresh and t.running and t.remaining(now) <= 0)
+
+    def toggle_marks(self) -> None:
+        on = not self.cfg["mark_channels"]
+        self.set_cfg("mark_channels", on)
+        self.flash("OPEN THE CHANNEL MENU TO SEE THEM" if on else "CHANNEL BORDERS OFF", 5)
+
+    def _mark_tick(self) -> None:
+        if self._closing:
+            return
+        try:
+            due = self.due_channels() if self.cfg["mark_channels"] else []
+            if due and self.watcher is None:
+                titles = self.cfg.get("game_titles")
+                self.watcher = chanmenu.Watcher(winapi.Eyes(titles if isinstance(titles, list) else []))
+            if self.watcher:
+                self.watcher.want(bool(due))         # nothing due, nothing to look for
+                menu = self.marks.menu if self.marks else None
+                while not self.watcher.out.empty():
+                    menu = self.watcher.out.get_nowait()
+                if self.marks is None and menu:
+                    self.marks = Marks(self)
+                if self.marks:
+                    self.marks.show(menu if due else None, due)
+        except Exception:
+            self._log_exc(*sys.exc_info())
+        finally:
+            if not self._closing:
+                self.root.after(MARK_MS, self._mark_tick)
 
     # --------------------------------------------------- channel editing
     def _start_edit(self, uid: int) -> None:
@@ -1640,6 +1682,8 @@ class App:
         if self._closing:
             return
         self._closing = True
+        if self.watcher:
+            self.watcher.stop()
         if self.group:
             self.group.stop()        # leave the room as it is; we rejoin it next start
         if self.share:
@@ -1723,6 +1767,8 @@ class App:
 
         sub4, tv = self._palette_menu(m)
         m.add_cascade(label="Color palette", menu=sub4)
+        gv = tk.BooleanVar(value=self.cfg["mark_channels"])
+        m.add_checkbutton(label="Mark channels in the game's menu", variable=gv, command=self.toggle_marks)
         hv = tk.BooleanVar(value=self.cfg["hide_from_capture"])
         m.add_checkbutton(label="Hide from screen capture", variable=hv,
                           command=lambda: self.set_cfg("hide_from_capture", not self.cfg["hide_from_capture"]))
@@ -1746,7 +1792,7 @@ class App:
         m.add_command(label=f"Phosphor Count {self._version_label()}", state="disabled")
         m.add_separator()
         m.add_command(label="Exit", command=self.quit)
-        self._menu_vars = (sv, rv, wv, ov, tv, hv, av, bv)   # keep references alive
+        self._menu_vars = (sv, rv, wv, ov, tv, hv, av, bv, gv)   # keep references alive
 
         x, y = self._menu_pos(m, e.x_root, e.y_root)
         self._menu_open = True
@@ -1820,6 +1866,55 @@ class App:
 
     def run(self) -> None:
         self.root.mainloop()
+
+
+class Marks:
+    """Green borders over the game's CHANGE CHANNEL menu, around the channels whose boss is up.
+
+    A see-through window the size of the menu's grid. It never takes a click or the focus, and
+    with nothing drawn on it there's nothing to see, so it isn't hidden and shown (that could pull
+    the focus off the game)."""
+
+    def __init__(self, app: App) -> None:
+        self.app, self.menu, self.drawn = app, None, None
+        self.win = w = tk.Toplevel(app.root, bg=MARK_CLEAR)
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        if winapi.IS_WIN:
+            w.attributes("-transparentcolor", MARK_CLEAR)
+        w.geometry("1x1+0+0")
+        self.canvas = tk.Canvas(w, bg=MARK_CLEAR, highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        w.update_idletasks()
+        self.style()
+
+    def style(self) -> None:
+        winapi.set_ghost_styles(self.win.winfo_id())
+        winapi.exclude_from_capture(self.win.winfo_id(), bool(self.app.cfg["hide_from_capture"]))
+
+    def show(self, menu: chanmenu.Menu | None, channels: list[int]) -> None:
+        self.menu = menu
+        want = (menu, tuple(channels)) if menu else None
+        if want == self.drawn:
+            return
+        self.drawn = want
+        c = self.canvas
+        c.delete("all")
+        if menu is None:
+            return
+        x0, y0, x1, y1 = menu.bounds()
+        self.win.geometry(f"{x1 - x0}x{y1 - y0}+{x0}+{y0}")
+        self.win.attributes("-topmost", True)
+        self.win.lift()
+        b = menu.border
+        for ch in channels:
+            at = menu.button(ch)
+            if at is None:
+                continue
+            l, t, r, d = at[0] - x0, at[1] - y0, at[2] - x0, at[3] - y0
+            # four bars rather than one outlined box: they stay exactly off the button's grey
+            for box in ((l - b, t - b, r + b, t), (l - b, d, r + b, d + b), (l - b, t, l, d), (r, t, r + b, d)):
+                c.create_rectangle(*box, fill=MARK_COLOR, width=0)
 
 
 class Dialog:

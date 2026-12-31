@@ -1,7 +1,9 @@
-"""Thin Windows helpers (ctypes, user32 only). Everything is a no-op off Windows.
+"""Thin Windows helpers (ctypes, user32 and gdi32 only). Everything is a no-op off Windows.
 
-Only our OWN window is touched: its styles, position and capture visibility.
-Phosphor Count never looks at, reads or sends anything to the game.
+Only our OWN windows are touched: their styles, position and capture visibility. Phosphor Count
+never opens the game's process, reads its memory or sends it anything. With "Mark channels in the
+game's menu" turned on (it's off by default) Eyes takes pictures of the game's window, the same way
+a screen recorder does, to find the channel menu.
 """
 from __future__ import annotations
 
@@ -35,6 +37,14 @@ if IS_WIN:
         ("SetForegroundWindow", [H], wintypes.BOOL),
         ("GetSystemMetrics", [I], I),
         ("MonitorFromWindow", [H, wintypes.DWORD], wintypes.HMONITOR),
+        ("GetForegroundWindow", [], H),
+        ("GetWindowTextW", [H, wintypes.LPWSTR, I], I),
+        ("GetClassNameW", [H, wintypes.LPWSTR, I], I),
+        ("IsIconic", [H], wintypes.BOOL),
+        ("GetClientRect", [H, ctypes.POINTER(wintypes.RECT)], wintypes.BOOL),
+        ("ClientToScreen", [H, ctypes.POINTER(wintypes.POINT)], wintypes.BOOL),
+        ("GetDC", [H], wintypes.HDC),
+        ("ReleaseDC", [H, wintypes.HDC], I),
     ):
         _f = getattr(user32, _name)
         _f.argtypes, _f.restype = _args, _res
@@ -122,3 +132,99 @@ def add_private_font(path: str) -> bool:
         return ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0) > 0  # FR_PRIVATE
     except Exception:
         return False
+
+
+def set_ghost_styles(tk_hwnd: int) -> None:
+    """For a window that's only there to be looked at: every click goes through to the game."""
+    if not IS_WIN:
+        return
+    h = _top(tk_hwnd)
+    ex = user32.GetWindowLongPtrW(h, GWL_EXSTYLE)
+    ex |= WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
+    user32.SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~WS_EX_APPWINDOW)
+
+
+# ------------------------------------------------------------ looking at the game
+# a browser tab or folder can have the game's name in its title too
+NOT_THE_GAME = ("Chrome_WidgetWin", "MozillaWindowClass", "CabinetWClass", "ApplicationFrameWindow",
+                "Notepad", "ConsoleWindowClass", "CASCADIA")
+
+if IS_WIN:
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD),
+                    ("biCompression", wintypes.DWORD), ("biSizeImage", wintypes.DWORD),
+                    ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+                    ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+    for _name, _args, _res in (
+        ("CreateCompatibleDC", [wintypes.HDC], wintypes.HDC),
+        ("DeleteDC", [wintypes.HDC], wintypes.BOOL),
+        ("CreateDIBSection", [wintypes.HDC, ctypes.POINTER(BITMAPINFOHEADER), U,
+                              ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD], wintypes.HBITMAP),
+        ("SelectObject", [wintypes.HDC, wintypes.HGDIOBJ], wintypes.HGDIOBJ),
+        ("DeleteObject", [wintypes.HGDIOBJ], wintypes.BOOL),
+        ("GdiFlush", [], wintypes.BOOL),
+        ("BitBlt", [wintypes.HDC, I, I, I, I, wintypes.HDC, I, I, wintypes.DWORD], wintypes.BOOL),
+    ):
+        _f = getattr(gdi32, _name)
+        _f.argtypes, _f.restype = _args, _res
+
+
+class Eyes:
+    """What chanmenu.Watcher needs: where the game is, and a picture of a part of the screen."""
+
+    def __init__(self, titles) -> None:
+        self.titles = [t.lower() for t in titles if isinstance(t, str) and t]
+
+    def game(self) -> tuple[int, int, int, int] | None:
+        """(left, top, width, height) of the game's picture, only while its window is in front."""
+        if not IS_WIN:
+            return None
+        h = user32.GetForegroundWindow()
+        if not h or user32.IsIconic(h):
+            return None
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(h, buf, 256)
+        title = buf.value.lower()
+        if not any(t in title for t in self.titles):
+            return None
+        user32.GetClassNameW(h, buf, 256)
+        if buf.value.startswith(NOT_THE_GAME):
+            return None
+        rc, pt = wintypes.RECT(), wintypes.POINT(0, 0)
+        if not user32.GetClientRect(h, ctypes.byref(rc)) or not user32.ClientToScreen(h, ctypes.byref(pt)):
+            return None
+        return (pt.x, pt.y, rc.right, rc.bottom) if rc.right > 0 and rc.bottom > 0 else None
+
+    def grab(self, x: int, y: int, w: int, h: int):
+        """A chanmenu.Picture of this part of the screen, or None."""
+        from .chanmenu import Picture
+        if not IS_WIN or w <= 0 or h <= 0:
+            return None
+        screen = user32.GetDC(None)
+        if not screen:
+            return None
+        mem = bmp = old = None
+        try:
+            mem = gdi32.CreateCompatibleDC(screen)
+            head = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+            bits = ctypes.c_void_p()
+            bmp = gdi32.CreateDIBSection(screen, ctypes.byref(head), 0, ctypes.byref(bits), None, 0)
+            if not mem or not bmp or not bits.value:
+                return None
+            old = gdi32.SelectObject(mem, bmp)
+            if not gdi32.BitBlt(mem, 0, 0, w, h, screen, x, y, 0x00CC0020):    # SRCCOPY
+                return None
+            gdi32.GdiFlush()
+            return Picture(ctypes.string_at(bits.value, w * h * 4), w, h)
+        finally:
+            if old:
+                gdi32.SelectObject(mem, old)
+            if bmp:
+                gdi32.DeleteObject(bmp)
+            if mem:
+                gdi32.DeleteDC(mem)
+            user32.ReleaseDC(None, screen)

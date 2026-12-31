@@ -33,6 +33,8 @@ DEFAULTS: dict = {
     "soon_min": 5,                # timer turns the warning colour in its last N minutes (0 = off)
     "max_rows": 12,               # taller lists scroll with the mouse wheel
     "hide_from_capture": False,
+    "mark_channels": False,       # green borders on the game's channel menu; the only thing that reads the screen
+    "game_titles": ["MapleStory"],    # window title of the game, for the line above
     "group_server": "",           # Firebase Realtime Database URL; empty = built-in default
     "group_code": "",             # rejoin this group session on startup
     "auto_update": True,          # check GitHub for a newer release at startup / every few hours
