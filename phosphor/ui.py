@@ -23,7 +23,8 @@ ALERT_SEC = 8.0       # how long a row flashes when its boss is due
 TICK_MS = 200
 UPDATE_CHECK_MS = 3600 * 1000           # while open: look for a newer release hourly (just a notice)
 MARK_MS = 50                            # how often the channel menu's borders are brought up to date
-MARK_COLOR, MARK_CLEAR = "#00C82B", "#010203"   # green borders; the second colour is see-through
+MARK_UP, MARK_UNKNOWN = "#00C82B", "#FFD000"     # borders there: boss is up / no idea, worth a look
+MARK_CLEAR = "#010203"                  # see-through
 STARTUP_UPDATE_SEC = 60                 # at launch: give up updating after this long and carry on
 PENDING_SEC = 6.0     # how long our own group edits are trusted before the server echoes them
 
@@ -1173,9 +1174,7 @@ class App:
     # ------------------------------------- borders on the game's channel menu
     def due_channels(self) -> list[int]:
         """Channels on the list on screen whose boss is back up."""
-        now = self.now()
-        return sorted(t.channel for t in self.board.timers
-                      if not t.fresh and t.running and t.remaining(now) <= 0)
+        return self.board.due(self.now())
 
     def toggle_marks(self) -> None:
         on = not self.cfg["mark_channels"]
@@ -1186,19 +1185,20 @@ class App:
         if self._closing:
             return
         try:
-            due = self.due_channels() if self.cfg["mark_channels"] else []
-            if due and self.watcher is None:
+            # with nothing timed for this boss every channel is unknown, which tells you nothing
+            known = self.board.timed() if self.cfg["mark_channels"] else set()
+            if known and self.watcher is None:
                 titles = self.cfg.get("game_titles")
                 self.watcher = chanmenu.Watcher(winapi.Eyes(titles if isinstance(titles, list) else []))
             if self.watcher:
-                self.watcher.want(bool(due))         # nothing due, nothing to look for
+                self.watcher.want(bool(known))
                 menu = self.marks.menu if self.marks else None
                 while not self.watcher.out.empty():
                     menu = self.watcher.out.get_nowait()
                 if self.marks is None and menu:
                     self.marks = Marks(self)
                 if self.marks:
-                    self.marks.show(menu if due else None, due)
+                    self.marks.show(menu if known else None, self.due_channels(), known)
         except Exception:
             self._log_exc(*sys.exc_info())
         finally:
@@ -1869,7 +1869,8 @@ class App:
 
 
 class Marks:
-    """Green borders over the game's CHANGE CHANNEL menu, around the channels whose boss is up.
+    """Borders over the game's CHANGE CHANNEL menu: green around the channels whose boss is up,
+    thinner yellow around the ones nobody has timed.
 
     A see-through window the size of the menu's grid. It never takes a click or the focus, and
     with nothing drawn on it there's nothing to see, so it isn't hidden and shown (that could pull
@@ -1892,9 +1893,9 @@ class Marks:
         winapi.set_ghost_styles(self.win.winfo_id())
         winapi.exclude_from_capture(self.win.winfo_id(), bool(self.app.cfg["hide_from_capture"]))
 
-    def show(self, menu: chanmenu.Menu | None, channels: list[int]) -> None:
+    def show(self, menu: chanmenu.Menu | None, due: list[int], known: set[int]) -> None:
         self.menu = menu
-        want = (menu, tuple(channels)) if menu else None
+        want = (menu, tuple(due), frozenset(known)) if menu else None
         if want == self.drawn:
             return
         self.drawn = want
@@ -1906,15 +1907,17 @@ class Marks:
         self.win.geometry(f"{x1 - x0}x{y1 - y0}+{x0}+{y0}")
         self.win.attributes("-topmost", True)
         self.win.lift()
-        b = menu.border
-        for ch in channels:
+        unknown = [ch for ch in range(1, menu.channels + 1) if ch not in known]
+        thin = max(1, int(menu.scale * 1.5))         # leaves a gap, so neighbours don't run together
+        # green last: neighbours share the gap between them, and green is the one to notice
+        for ch, color, b in [(c, MARK_UNKNOWN, thin) for c in unknown] + [(c, MARK_UP, menu.border) for c in due]:
             at = menu.button(ch)
             if at is None:
                 continue
             l, t, r, d = at[0] - x0, at[1] - y0, at[2] - x0, at[3] - y0
             # four bars rather than one outlined box: they stay exactly off the button's grey
             for box in ((l - b, t - b, r + b, t), (l - b, d, r + b, d + b), (l - b, t, l, d), (r, t, r + b, d)):
-                c.create_rectangle(*box, fill=MARK_COLOR, width=0)
+                c.create_rectangle(*box, fill=color, width=0)
 
 
 class Dialog:

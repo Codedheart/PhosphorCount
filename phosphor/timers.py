@@ -129,6 +129,15 @@ class Board:
         return next((t for t in self.timers
                      if t.channel == channel and not t.fresh and t.uid != exclude), None)
 
+    def timed(self) -> set[int]:
+        """Channels with a time on them. On any other the boss could be up for all we know: it isn't
+        on the list, or its row is still at --:--."""
+        return {t.channel for t in self.timers if not t.fresh and t.running}
+
+    def due(self, now: float) -> list[int]:
+        """Channels whose countdown has run out."""
+        return sorted(t.channel for t in self.timers if not t.fresh and t.running and t.remaining(now) <= 0)
+
     def set_channel(self, uid: int, channel: int) -> str | None:
         """Returns an error message, or None when the channel was set."""
         t = self.get(uid)

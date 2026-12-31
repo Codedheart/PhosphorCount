@@ -174,3 +174,13 @@ def test_transfer_to_another_boss():
     assert sorted(t.channel for t in moved) == [3, 12] and skipped == [25]
     assert [t.channel for t in mm.timers] == [25]     # the clash stays where it was
     assert sh.owner_of(3).killed_at == 103.0 and fresh in sh.timers
+
+
+def test_due_and_timed_channels():
+    b = Board()
+    for ch, killed in ((9, 0.0), (4, 100.0), (7, None), (2, 0.0)):
+        t = b.add()
+        t.channel, t.fresh, t.killed_at, t.duration = ch, False, killed, 60.0
+    b.add().killed_at = 0.0                      # no channel yet, so it can't be on the menu
+    assert b.due(60.0) == [2, 9] and b.due(59.0) == []
+    assert b.timed() == {2, 4, 9}                # 7 is still at --:--, as good as unknown

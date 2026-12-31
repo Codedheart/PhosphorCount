@@ -44,13 +44,17 @@ never touches the game or presses keys for you.
 
 ## See who's up in the game's channel menu
 
-Right-click > **Mark channels in the game's menu**, then open **CHANGE CHANNEL** in the game. Every channel
-whose timer has run out gets a green border, so you can see where to go next.
+Right-click > **Mark channels in the game's menu**, then open **CHANGE CHANNEL** in the game. The channels get
+a border, so you can see where to go next:
+
+- **Green:** the timer has run out, so the boss should be up.
+- **Yellow:** no time on it, so nobody knows. Worth a look if you're passing by.
+- **No border:** still counting down.
 
 - It marks the boss you have on screen in Phosphor Count. Switch boss and the borders switch too.
 - The borders disappear when you close the menu, and you can click right through them.
 - **This is off until you turn it on**, because it has to look at the screen to find the menu. It only looks while
-  the game is in front and a boss is up. Nothing is saved or sent anywhere.
+  the game is in front and you have a timer running for that boss. Nothing is saved or sent anywhere.
 
 ## Group sessions
 

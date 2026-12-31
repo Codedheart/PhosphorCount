@@ -48,8 +48,9 @@ Your timers and settings are saved in %APPDATA%\PhosphorCount, so they
 keep running even if you close the app.
 
 To see which channels are up right in the game's CHANGE CHANNEL menu:
-right-click > "Mark channels in the game's menu". Channels whose timer
-has run out get a green border while that menu is open.
+right-click > "Mark channels in the game's menu". While that menu
+is open, channels whose timer has run out get a green border, and
+channels nobody has timed get a yellow one.
 
 It never touches the game or presses keys for you. It only looks at the
 screen if you turn on the option above, to find the channel menu.
